@@ -99,7 +99,7 @@ Design notes:
   snapshot.
 - **Refresh-token race.** With the proxy off the launch path, the browser refreshes an expired
   token itself. Next's automatic tab prefetch would hit proxy.js at the same moment with the old
-  refresh token, and a cold start could push that past Supabase's 10s reuse window, which revokes
+  refresh token, and a cold start could push that past Supabase's reuse window (10s then, 60s since 2026-11-23), which revokes
   the session and signs the user out. So tab Links are `prefetch={false}` and `NavLinks`
   prefetches them only after `getSession()` resolves.
 ### 3.2 Known trade-offs of fix #7
@@ -112,7 +112,7 @@ Design notes:
 | **No offline launch.** With no network the phone cannot fetch the `/dashboard` HTML (`max-age=0`), so the app does not open, same as before | The "keep showing the snapshot" path only covers *flaky* networks (HTML loads, Supabase unreachable) | A service-worker cached shell would fix it, but needs on-device measurement first (rule 3) |
 | **Other tabs are still server-rendered.** The first switch to Ledger/Bucket/… after opening can hit a cold function (skeleton for a few seconds) | Moves part of the wait from "opening" to "first tab switch" | Background prefetch after the session settles warms the server; not guaranteed (Vercel instance routing). Same pattern can be applied per tab later |
 | **Mutations still go through server actions** (Vercel) | Saving can be slow on a cold function, though the UI updates instantly (optimistic) | Unchanged from before |
-| **Residual refresh-token race.** On a day the token has expired, a tab tap within the first ~0.5s (before `getSession()` resolves) sends a request with the old token, so the proxy also refreshes | Only a problem if that proxy refresh lands >10s later (very slow cold start) → Supabase revokes the session → signed out | Prefetch is gated. Tapping that fast is unlikely. Raising the Supabase reuse interval (max 300s) would remove the risk |
+| **Residual refresh-token race.** On a day the token has expired, a tab tap within the first ~0.5s (before `getSession()` resolves) sends a request with the old token, so the proxy also refreshes | Only a problem if that proxy refresh (or a server action posted from the snapshot) lands >60s later → Supabase revokes the session → signed out | Prefetch is gated. Reuse interval raised 10s → **60s** on 2026-11-23 (max 300s), which covers any realistic cold start |
 | **Rates up to 1h old**, and `{rates: null}` for up to an hour if OER fails at revalidation | Converted totals hidden or slightly stale | The last good rates are kept from the snapshot |
 | **The layout no longer guards auth.** Defence in depth is one layer thinner | A new `(app)` page that forgets to authenticate would rely on proxy.js alone | Documented in CLAUDE.md. RLS still protects all data |
 | **Dashboard logic now lives in the browser** (queries, balance maths, daily-conversation creation and streak reset) | Slightly more JS work on the phone; trivial for this data size | RLS policies are the same ones the server used |
@@ -364,7 +364,7 @@ fast. On a fresh instance, either the instance boot (~6.7s unexplained in row 1)
 requests from it (row 2) dominate, and Vercel started a fresh instance even 25s after the
 previous open. Conclusion: remove Vercel from the launch path entirely → fix #7.
 
-### Round 4 — after #7 (pending)
+### Round 4 — after #7 (2026-11-06 → 11-18, 13 document loads)
 
 The proxy no longer runs on launch, so `proxy` is null. New fields: `shown` = ms from navigation
 start until real content (snapshot or fresh) was on screen; `fresh` = when fresh data arrived;
@@ -397,6 +397,46 @@ select json_agg(t) from (
 
 Success looks like: `html_done` < 0.5s, `shown` < ~0.8s with a snapshot, `fresh` mostly < 1.5s,
 and the stopwatch about 1–1.5s from tap to seeing the dashboard on every open, cold or not.
+
+**Result (read 2026-11-22):** fix #7 works. Owners report every open ≤ ~4s on the stopwatch.
+
+| metric | typical | outliers |
+|---|---|---|
+| `html_done` | 40–650ms | 1.7s, 5.2s (5.2s = first load after the ledger deploy) |
+| `fcp` | 140–750ms | 1.8s |
+| `shown` (snapshot on screen) | 180–800ms | 11s, 27s, 31s, 136s, 293s, 295s — see below |
+| `fresh` | 0.4–1.2s warm network | 2.2–4.5s when all queries take the same ~2.3s (connection/radio setup, not query cost) |
+| `auth` (getSession) | 1–115ms | 967ms, 1.6s (token refresh, ~once a day) |
+| `q.rates` (`/api/rates`, CDN) | 35–260ms | — |
+
+- **The huge `shown` values are suspension, not waits.** In those rows `fcp` is fast and
+  `fresh − shown` is a normal 0.2–3s, so the document painted and the JS then sat frozen until the
+  app came back to the foreground. Proof from 09 Nov: `q.*` (Date.now) = 67s but `freshAt`
+  (performance.now) = 35s. On iOS, performance.now stops while the device sleeps and Date.now
+  does not. If you need clean numbers, make the beacon record whether the page was hidden before
+  content showed.
+- **Only 13 beacons in 12 days.** The beacon fires once per *document* load. Most "opens" resume a
+  PWA iOS kept in memory, so they never reload the document. Those are instant anyway.
+- **Auth:** Koko has 2 new sessions since 11-04 (newest 2026-11-16 17:01 UTC). Moe has none.
+  Revoked refresh tokens (Koko 11/14, Moe 5/6) are normal rotation, roughly one a day with the
+  24h expiry. Still to confirm: whether the 2 new sessions were forced sign-outs (the
+  refresh-token race in §3.2) or deliberate logins.
+- **Fixed after this round:** removed `revalidatePath('/dashboard'|'/ledger')` from
+  `submitAnswer`, `saveAnniversaryDate`, `updateBaseCurrency` and `updateName`. These pages load
+  their data in the browser, so the calls refreshed nothing. They did purge the client router
+  cache (prefetched tabs) and the CDN copy of the launch screen.
+- **Koko's sign-outs (confirmed unintended, 2026-11-06 and 2026-11-17):** all three of Koko's
+  session rows still exist, each with one unrevoked refresh token. So it was not reuse
+  detection and not a logout: the phone dropped its own session. Cause unknown; the auth logs
+  had already expired. `[perf]` `noteAuthLost()` (lib/perf.js) now records what the browser saw
+  when the dashboard or ledger found no session: the error, the names of the `sb-` cookies and
+  whether the phone was online. The next beacon after logging back in sends it as
+  `data.authLost`:
+  `select created_at, data->'authLost' from perf_logs where data ? 'authLost' order by 1 desc;`
+- **Realtime DELETE events were dropped app-wide** (pre-existing). realtime-js sends
+  `payload.new = {}` (not null) on DELETE, so `payload.new ?? payload.old` picked `{}` and the
+  `couple_id` check failed. Under RLS `payload.old` only carries the primary key (replica
+  identity is `d` on every table), so deletes are now handled by id before the couple check.
 
 ### Round 3 query (for reference)
 
@@ -458,7 +498,7 @@ Ranked by expected gain per effort. Re-measure (same query) after each one befor
 | 0 | Function Region iad1 → sin1 | 7–11s → 5–6s cold | Setting | None | ✅ Done 2026-10-26 |
 | 1 | ~~**Keep functions warm**~~ — `app/api/warm/route.js` (pre-loads JWKS, evaluates supabase-js, does one anon RLS query to open the connection pool to Supabase), pinged every 5 min from cron-job.org | Most opens behave like rows 9–10: **~1–2.5s** instead of 4–8s | Small code + 2 min setup | ~288 tiny invocations/day, far inside Hobby limits. Does not help if Vercel routes the real request to a *new* instance anyway — verify with `proxy.cold` | ❌ Did not work (Round 2b: proxy cold 10/14 despite 5-min pings). Delete the cron job; `app/api/warm` can stay (harmless) or be removed |
 | 2 | **Embed the JWKS public key** — fetched once per build in `next.config.mjs`, inlined as `SUPABASE_JWKS_BUILD`, returned by `getJwks()` with no network call. No manual env var needed | ~0.4–0.9s on any cold open that still happens (proxy + page) | Small | The key is public. Rotation: an unknown `kid` makes supabase-js `fetchJwk` fall back to the live endpoint (verified in `auth-js` source). A *revoked* key stays trusted until the next deploy — redeploy after any key revocation. A failed build-time fetch silently falls back to the old runtime fetch | ✅ Confirmed on-device: `jwksMs` 0 on all Round 2a/2b opens |
-| 3 | **Longer access-token lifetime** — Supabase → Auth → JWT expiry 3600s → e.g. 86400s | ~0.4–0.65s on most opens (refresh skipped) | Setting | A signed-out or revoked device keeps a valid token until it expires | ✅ Set to 86400s 2026-10-28 (Auth → Sessions → Access token expiry). Refresh-token reuse detection left on (default), reuse interval 10s. Round 2b: refreshes 9/11 → 6/14 (≈ once a day). Optional: 604800 (1 week) |
+| 3 | **Longer access-token lifetime** — Supabase → Auth → JWT expiry 3600s → e.g. 86400s | ~0.4–0.65s on most opens (refresh skipped) | Setting | A signed-out or revoked device keeps a valid token until it expires | ✅ Set to 86400s 2026-10-28 (Auth → Sessions → Access token expiry). Refresh-token reuse detection left on (default). Reuse interval 10s → **60s** on 2026-11-23 (Auth → Sessions → Refresh Tokens). Round 2b: refreshes 9/11 → 6/14 (≈ once a day). Optional: 604800 (1 week) |
 | 4 | **Time each dashboard query, and take exchange rates off the critical path** — `getRatesFast()` in `lib/exchangeRates.js`: per-instance memo (1h), else waits at most **400ms** for `fetchRates()`, then falls back to the stale memo or `null` (converted "≈ total" line hidden for that load); the fetch keeps running and fills the memo. Dashboard only; the ledger still uses `fetchRates()`. Each query in the dashboard `Promise.all` is timed (`page.q`), plus the streamed daily conversation (`marks.dailyMs`) | Up to 3–5s on the worst cold opens *if* rates are the slow part; otherwise the timings point at Supabase (→ #5, #7) | Small | On a rare cold miss the converted total is missing for one load. Streaming the rates later would not help, because the iOS splash waits for the whole stream (§4.6) | ✅ Done → answered: rates were not the bottleneck (Round 3a). `getRatesFast` removed again in #7; the dashboard now uses `/api/rates` (CDN) |
 | 5 | **Collapse `loadDailyConversation` into one Postgres RPC** | 2–4 sequential round-trips → 1, inside the stream the splash screen waits for (§4.6) | Medium (SQL function) | Needs a migration | ➖ Superseded by #7 (the daily conversation loads from the browser in parallel with everything else) |
 | 6 | **Narrow the proxy matcher** to app pages (skip `sw.js`, manifest, `/api/vitals`) | Fewer proxy invocations; small | Small | Keep auth redirects intact | ⬜ |

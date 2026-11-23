@@ -19,8 +19,8 @@ export async function updateName(prevState, formData) {
 
   if (error) return { error: error.message }
 
+  // /dashboard and /ledger are static shells that load in the browser —
+  // nothing to revalidate there.
   revalidatePath('/profile')
-  revalidatePath('/dashboard')
-  revalidatePath('/ledger')
   return { success: true, name }
 }

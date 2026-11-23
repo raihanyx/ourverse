@@ -185,8 +185,14 @@ export default function CalendarClient({
     const cal = supabase
       .channel(`calendar-entries-${coupleId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_entries' }, payload => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id !== coupleId) return
+        // DELETE: payload.new is {} (not null) and, under RLS, payload.old
+        // carries only the id — so there is no couple_id to check. Dropping an
+        // id we do not hold is a no-op.
+        if (payload.eventType === 'DELETE') {
+          setEntries(p => p.filter(e => e.id !== payload.old?.id))
+          return
+        }
+        if (payload.new?.couple_id !== coupleId) return
         const inView = d => {
           if (!d) return false
           const [y, m] = d.split('-').map(Number)
@@ -203,8 +209,6 @@ export default function CalendarClient({
           } else {
             setEntries(p => p.filter(e => e.id !== payload.new.id))
           }
-        } else if (payload.eventType === 'DELETE') {
-          setEntries(p => p.filter(e => e.id !== payload.old.id))
         }
       })
       .subscribe()
@@ -212,15 +216,18 @@ export default function CalendarClient({
     const mem = supabase
       .channel(`calendar-memories-${coupleId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'memories' }, payload => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id !== coupleId) return
-        const d = payload.new?.date ?? payload.old?.date
+        // DELETE carries only the id (no couple_id, no date) — drop it by id.
+        if (payload.eventType === 'DELETE') {
+          setMemories(p => p.filter(x => x.id !== payload.old?.id))
+          return
+        }
+        if (payload.new?.couple_id !== coupleId) return
+        const d = payload.new.date
         if (!d) return
         const [y, m] = d.split('-').map(Number)
         if (y !== viewYearRef.current || m - 1 !== viewMonthRef.current) return
         if (payload.eventType === 'INSERT') setMemories(p => p.some(x => x.id === payload.new.id) ? p : [...p, payload.new])
         else if (payload.eventType === 'UPDATE') setMemories(p => p.map(x => x.id === payload.new.id ? payload.new : x))
-        else if (payload.eventType === 'DELETE') setMemories(p => p.filter(x => x.id !== payload.old.id))
       })
       .subscribe()
 

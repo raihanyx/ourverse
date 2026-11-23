@@ -101,8 +101,14 @@ export default function PaidExpensesClient({
     const channel = supabase
       .channel('paid-expenses-' + coupleId)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, (payload) => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id !== coupleId) return
+        // DELETE: payload.new is {} (not null) and, under RLS, payload.old
+        // carries only the id — so there is no couple_id to check. Dropping an
+        // id we do not hold is a no-op.
+        if (payload.eventType === 'DELETE') {
+          setLocalExpenses(prev => prev.filter(e => e.id !== payload.old?.id))
+          return
+        }
+        if (payload.new?.couple_id !== coupleId) return
         if (payload.eventType === 'INSERT') {
           if (!payload.new.is_paid) return
           setLocalExpenses(prev => prev.some(e => e.id === payload.new.id) ? prev : [payload.new, ...prev])
@@ -116,8 +122,6 @@ export default function PaidExpensesClient({
           } else {
             setLocalExpenses(prev => prev.filter(e => e.id !== payload.new.id))
           }
-        } else if (payload.eventType === 'DELETE') {
-          setLocalExpenses(prev => prev.filter(e => e.id !== payload.old.id))
         }
       })
       .subscribe()

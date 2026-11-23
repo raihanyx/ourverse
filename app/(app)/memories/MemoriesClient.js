@@ -178,16 +178,19 @@ export default function MemoriesClient({ initialMemories, coupleId, currentUserI
         'postgres_changes',
         { event: '*', schema: 'public', table: 'memories' },
         (payload) => {
-          const row = payload.new ?? payload.old
-          if (row?.couple_id !== coupleId) return
+          // DELETE: payload.new is {} (not null) and, under RLS, payload.old
+          // carries only the id — no couple_id to check. Drop it by id.
+          if (payload.eventType === 'DELETE') {
+            setMemories(prev => prev.filter(m => m.id !== payload.old?.id))
+            return
+          }
+          if (payload.new?.couple_id !== coupleId) return
           if (payload.eventType === 'INSERT') {
             setMemories(prev =>
               prev.some(m => m.id === payload.new.id) ? prev : [payload.new, ...prev]
             )
           } else if (payload.eventType === 'UPDATE') {
             setMemories(prev => prev.map(m => m.id === payload.new.id ? payload.new : m))
-          } else if (payload.eventType === 'DELETE') {
-            setMemories(prev => prev.filter(m => m.id !== payload.old.id))
           }
         }
       )

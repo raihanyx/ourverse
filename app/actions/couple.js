@@ -129,7 +129,10 @@ export async function saveAnniversaryDate(_, dateString) {
     .update({ anniversary_date: normalized })
     .eq('id', coupleId)
 
-  revalidatePath('/dashboard')
+  // No revalidatePath('/dashboard'): it is a static shell that loads its data
+  // in the browser, so revalidating it refreshes nothing. In a server action it
+  // would also purge the client router cache (prefetched tabs) and the CDN copy
+  // of the launch screen.
 }
 
 export async function updateBaseCurrency(prevState, formData) {
@@ -150,8 +153,8 @@ export async function updateBaseCurrency(prevState, formData) {
 
   if (error) return { error: 'Could not update currency.' }
 
-  revalidatePath('/dashboard')
-  revalidatePath('/ledger')
+  // /dashboard and /ledger are static shells that load in the browser —
+  // nothing to revalidate there.
   revalidatePath('/profile')
   return { success: true }
 }

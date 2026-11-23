@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
+import { takeAuthLost } from '@/lib/perf'
 
 // [perf] TEMPORARY launch-time instrumentation — see lib/perf.js.
 //
@@ -28,7 +29,7 @@ function readProxyTimings() {
   }
 }
 
-function collect({ page, hydrated, sinceLastOpenMin, proxy }) {
+function collect({ page, hydrated, sinceLastOpenMin, proxy, authLost }) {
   const nav = performance.getEntriesByType('navigation')[0]
   if (!nav) return null
   const fcp = performance.getEntriesByName('first-contentful-paint')[0]
@@ -61,6 +62,8 @@ function collect({ page, hydrated, sinceLastOpenMin, proxy }) {
     },
     proxy,
     page,
+    // Set only on the first open after the browser found no session.
+    authLost,
   }
 }
 
@@ -80,7 +83,7 @@ export default function PerfBeacon({ page }) {
     } catch {}
 
     const send = () => {
-      const report = collect({ page, hydrated, sinceLastOpenMin, proxy })
+      const report = collect({ page, hydrated, sinceLastOpenMin, proxy, authLost: takeAuthLost() })
       if (!report) return
       fetch('/api/vitals', {
         method: 'POST',

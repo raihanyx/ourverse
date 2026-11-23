@@ -84,7 +84,7 @@ export default function NavLinks() {
   // Since /dashboard skips proxy.js, an expired access token is refreshed by
   // the browser client on launch. Auto-prefetching on mount would race that:
   // each prefetch would hit proxy.js with the old refresh token and refresh it
-  // again, and a cold start could push that past the 10s reuse window, which
+  // again, and a cold start could push that past the reuse window (60s), which
   // revokes the session. Waiting for getSession() means prefetches carry the
   // refreshed cookie. They also wake the server in the background, so the
   // first tab switch is less likely to hit a cold start.

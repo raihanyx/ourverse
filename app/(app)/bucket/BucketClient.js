@@ -264,27 +264,35 @@ export default function BucketClient({
     const channel = supabase
       .channel('bucket-' + coupleId)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bucket_items' }, (payload) => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id !== coupleId) return
+        // DELETE: payload.new is {} (not null) and, under RLS, payload.old
+        // carries only the id — so there is no couple_id to check. Dropping an
+        // id we do not hold is a no-op.
+        if (payload.eventType === 'DELETE') {
+          setItems(prev => prev.filter(i => i.id !== payload.old?.id))
+          return
+        }
+        if (payload.new?.couple_id !== coupleId) return
         if (payload.eventType === 'INSERT') {
           setItems(prev => prev.some(i => i.id === payload.new.id) ? prev : [payload.new, ...prev])
         } else if (payload.eventType === 'UPDATE') {
           setItems(prev => prev.map(i => i.id === payload.new.id ? payload.new : i))
-        } else if (payload.eventType === 'DELETE') {
-          setItems(prev => prev.filter(i => i.id !== payload.old.id))
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_entries' }, (payload) => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id !== coupleId) return
-        if ((payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new.bucket_item_id) {
+        // A DELETE carries only the entry id (see above), not its
+        // bucket_item_id, so re-read the date map instead.
+        if (payload.eventType === 'DELETE') {
+          refetchCalendarDates()
+          return
+        }
+        if (payload.new?.couple_id !== coupleId) return
+        if (payload.new.bucket_item_id) {
           setCalendarDates(prev => ({ ...prev, [payload.new.bucket_item_id]: payload.new.date }))
-        } else if (payload.eventType === 'DELETE' && payload.old.bucket_item_id) {
-          setCalendarDates(prev => { const next = { ...prev }; delete next[payload.old.bucket_item_id]; return next })
         }
       })
       .subscribe()
     return () => { supabase.removeChannel(channel) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coupleId])
 
   // Cleanup pick interval on unmount

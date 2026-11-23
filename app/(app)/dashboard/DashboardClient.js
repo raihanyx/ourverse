@@ -9,6 +9,7 @@ import { fetchDashboardRaw, buildDashboardView } from '@/lib/data/dashboardData'
 import { readDashboardSnapshot, writeDashboardSnapshot, clearDashboardSnapshot } from '@/lib/dashboardSnapshot'
 import PageTransition from '@/app/components/PageTransition'
 import PerfBeacon from '@/app/components/PerfBeacon' // [perf]
+import { noteAuthLost } from '@/lib/perf' // [perf]
 import BalanceCard from './BalanceCard'
 import TogetherCard from './TogetherCard'
 import InviteCodeBadge from './InviteCodeBadge'
@@ -80,6 +81,7 @@ export default function DashboardClient() {
       if (!session) {
         // Offline / Supabase unreachable: keep showing the snapshot.
         if (error && isAuthRetryableFetchError(error)) return
+        noteAuthLost('dashboard', error) // [perf]
         clearDashboardSnapshot()
         router.replace('/login')
         return
@@ -105,7 +107,13 @@ export default function DashboardClient() {
         perfQ,
       )
       // Keep the last good rates if the rates endpoint had nothing this time.
-      if (!raw.rates) raw.rates = readDashboardSnapshot()?.raw?.rates ?? null
+      const prevSnap = readDashboardSnapshot()
+      if (!raw.rates) raw.rates = prevSnap?.raw?.rates ?? null
+      // Same for today's conversation: a failed daily load must not wipe the
+      // one already on screen (and saved in the snapshot).
+      if (!raw.daily && prevSnap?.userId === user.id && prevSnap.raw?.dailyDate === raw.dailyDate) {
+        raw.daily = prevSnap.raw.daily ?? null
+      }
 
       const next = { v: 1, userId: user.id, coupleId, savedAt: Date.now(), raw }
       writeDashboardSnapshot(next)
@@ -157,8 +165,10 @@ export default function DashboardClient() {
     const channel = supabase
       .channel('dashboard-' + coupleId)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, payload => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id === coupleId) load()
+        // DELETE: payload.new is {} and, under RLS, payload.old carries only
+        // the id, so a delete cannot be matched to this couple. Reload on any
+        // delete — rare, and load() collapses overlapping calls.
+        if (payload.eventType === 'DELETE' || payload.new?.couple_id === coupleId) load()
       })
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'couples' }, payload => {
         if (payload.new?.id === coupleId) load()
@@ -190,6 +200,10 @@ export default function DashboardClient() {
   })
   // A snapshot from yesterday must not show yesterday's question.
   const daily = data.raw.dailyDate === today ? data.raw.daily : null
+  // Fresh data is in but has no conversation for today (its load failed, or
+  // the date rolled over since): let the section fetch it itself instead of
+  // showing the skeleton forever.
+  const dailyMissing = !daily && data === fresh
 
   return (
     <PageTransition>
@@ -224,6 +238,17 @@ export default function DashboardClient() {
               myInitial={view.myInitial}
               partnerInitial={view.partnerInitial}
               initialData={daily}
+              initialDate={today}
+            />
+          ) : dailyMissing ? (
+            <DailyConversationSection
+              key={`missing:${today}`}
+              coupleId={data.coupleId}
+              userId={data.userId}
+              partnerName={view.partnerName}
+              myInitial={view.myInitial}
+              partnerInitial={view.partnerInitial}
+              initialData={null}
               initialDate={today}
             />
           ) : (

@@ -1,7 +1,6 @@
 'use server'
 
 import { getActionContext } from '@/lib/data/getActionContext'
-import { revalidatePath } from 'next/cache'
 import { after } from 'next/server'
 import { loadDailyConversation } from '@/lib/data/getDailyConversation'
 import { notifyPartner } from '@/lib/push/send'
@@ -101,7 +100,10 @@ export async function submitAnswer(conversationId, text, localDate) {
     }))
   )
 
-  revalidatePath('/dashboard')
+  // No revalidatePath('/dashboard'): it is a static shell that loads its data
+  // in the browser, so revalidating it refreshes nothing. In a server action it
+  // would also purge the client router cache (prefetched tabs) and the CDN copy
+  // of the launch screen.
 
   return { success: true, answer: newAnswer, newStreak }
 }

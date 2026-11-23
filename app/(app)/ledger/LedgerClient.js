@@ -7,6 +7,7 @@ import { isAuthRetryableFetchError } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/client'
 import { createPageSnapshot, clearPageSnapshots } from '@/lib/pageSnapshot'
 import { fetchLedgerRaw } from '@/lib/data/ledgerData'
+import { noteAuthLost } from '@/lib/perf' // [perf]
 import LedgerLoading from './loading'
 import { togglePaid, bulkSetPaid, bulkDeleteExpenses } from '@/app/actions/expenses'
 import { formatAmount, sumByCurrency, formatDate } from '@/lib/currency'
@@ -314,6 +315,7 @@ export default function LedgerClient() {
       if (!session) {
         // Offline / Supabase unreachable: keep showing the snapshot.
         if (error && isAuthRetryableFetchError(error)) return
+        noteAuthLost('ledger', error) // [perf]
         clearPageSnapshots()
         router.replace('/login')
         return
@@ -474,14 +476,19 @@ function LedgerView({
     const channel = supabase
       .channel('expenses-' + coupleId)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, (payload) => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id !== coupleId) return
+        // DELETE: payload.new is {} (not null) and, under RLS, payload.old
+        // carries only the id — so there is no couple_id to check. Dropping an
+        // id we do not hold is a no-op.
+        if (payload.eventType === 'DELETE') {
+          const id = payload.old?.id
+          setExpenses(prev => prev.some(e => e.id === id) ? prev.filter(e => e.id !== id) : prev)
+          return
+        }
+        if (payload.new?.couple_id !== coupleId) return
         if (payload.eventType === 'INSERT') {
           setExpenses(prev => prev.some(e => e.id === payload.new.id) ? prev : [payload.new, ...prev])
         } else if (payload.eventType === 'UPDATE') {
           setExpenses(prev => prev.map(e => e.id === payload.new.id ? payload.new : e))
-        } else if (payload.eventType === 'DELETE') {
-          setExpenses(prev => prev.filter(e => e.id !== payload.old.id))
         }
       })
       .subscribe()

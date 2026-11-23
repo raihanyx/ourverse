@@ -246,8 +246,14 @@ export default function ShoppingClient({ initialItems, coupleId, currentUserId, 
     const channel = supabase
       .channel('shopping-' + coupleId)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, (payload) => {
-        const row = payload.new ?? payload.old
-        if (row?.couple_id !== coupleId) return
+        // DELETE: payload.new is {} (not null) and, under RLS, payload.old
+        // carries only the id — so there is no couple_id to check. Dropping an
+        // id we do not hold is a no-op.
+        if (payload.eventType === 'DELETE') {
+          setItems(prev => prev.filter(i => i.id !== payload.old?.id))
+          return
+        }
+        if (payload.new?.couple_id !== coupleId) return
 
         if (payload.eventType === 'INSERT') {
           setItems(prev => {
@@ -261,8 +267,6 @@ export default function ShoppingClient({ initialItems, coupleId, currentUserId, 
           })
         } else if (payload.eventType === 'UPDATE') {
           setItems(prev => prev.map(i => (i.id === payload.new.id ? payload.new : i)))
-        } else if (payload.eventType === 'DELETE') {
-          setItems(prev => prev.filter(i => i.id !== payload.old.id))
         }
       })
       .subscribe()
