@@ -32,6 +32,10 @@ import DashboardLoading from './loading'
  * instance (docs/audits/launch-performance-2026-10-28.md).
  */
 
+// Retry a failed fresh load (network / token refresh failure) a few times
+// instead of waiting for the next app switch. The snapshot stays on screen.
+const RETRY_DELAYS_MS = [2_000, 5_000, 15_000]
+
 const subscribeNoop = () => () => {}
 const serverSnapshot = () => null
 
@@ -62,6 +66,8 @@ export default function DashboardClient() {
 
   const loading = useRef(false)
   const rerun = useRef(false)
+  const retryTimer = useRef(null)
+  const retryCount = useRef(0)
   const perfSent = useRef(false) // [perf]
   const perfFirstDataAt = useRef(null) // [perf] when anything (snapshot or fresh) first rendered
 
@@ -71,6 +77,7 @@ export default function DashboardClient() {
       return
     }
     loading.current = true
+    let failed = false
     const perfT0 = performance.now() // [perf]
     const perfHadSnapshot = !!readDashboardSnapshot() // [perf]
     try {
@@ -80,7 +87,10 @@ export default function DashboardClient() {
       const { data: { session }, error } = await supabase.auth.getSession()
       if (!session) {
         // Offline / Supabase unreachable: keep showing the snapshot.
-        if (error && isAuthRetryableFetchError(error)) return
+        if (error && isAuthRetryableFetchError(error)) {
+          failed = true
+          return
+        }
         noteAuthLost('dashboard', error) // [perf]
         clearDashboardSnapshot()
         router.replace('/login')
@@ -134,11 +144,17 @@ export default function DashboardClient() {
     } catch (err) {
       // Network or query failure: keep whatever is on screen.
       console.error('[dashboard] refresh failed:', err)
+      failed = true
     } finally {
       loading.current = false
+      clearTimeout(retryTimer.current)
       if (rerun.current) {
         rerun.current = false
         load()
+      } else if (!failed) {
+        retryCount.current = 0
+      } else if (retryCount.current < RETRY_DELAYS_MS.length) {
+        retryTimer.current = setTimeout(load, RETRY_DELAYS_MS[retryCount.current++])
       }
     }
   }, [router])
@@ -146,6 +162,7 @@ export default function DashboardClient() {
   // Initial load.
   useEffect(() => {
     load()
+    return () => clearTimeout(retryTimer.current)
   }, [load])
 
   const current = fresh ?? snapshot

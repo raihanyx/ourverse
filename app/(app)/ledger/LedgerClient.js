@@ -278,6 +278,10 @@ function ExpenseRow({ expense, onToggle, isPending, isSelecting, isSelected, onS
  */
 
 const ledgerSnapshot = createPageSnapshot('ledger')
+// Retry a failed fresh load (network / token refresh failure) a few times
+// instead of waiting for the next app switch. The snapshot stays on screen.
+const RETRY_DELAYS_MS = [2_000, 5_000, 15_000]
+
 const subscribeNoop = () => () => {}
 const serverSnapshot = () => null
 
@@ -300,6 +304,8 @@ export default function LedgerClient() {
   const staleAfterPending = useRef(false)
   const loading = useRef(false)
   const rerun = useRef(false)
+  const retryTimer = useRef(null)
+  const retryCount = useRef(0)
 
   const load = useCallback(async () => {
     if (loading.current) {
@@ -307,6 +313,7 @@ export default function LedgerClient() {
       return
     }
     loading.current = true
+    let failed = false
     try {
       const supabase = createClient()
       // Local cookie read; only touches the network when the access token has
@@ -314,7 +321,10 @@ export default function LedgerClient() {
       const { data: { session }, error } = await supabase.auth.getSession()
       if (!session) {
         // Offline / Supabase unreachable: keep showing the snapshot.
-        if (error && isAuthRetryableFetchError(error)) return
+        if (error && isAuthRetryableFetchError(error)) {
+          failed = true
+          return
+        }
         noteAuthLost('ledger', error) // [perf]
         clearPageSnapshots()
         router.replace('/login')
@@ -355,11 +365,17 @@ export default function LedgerClient() {
     } catch (err) {
       // Network or query failure: keep whatever is on screen.
       console.error('[ledger] refresh failed:', err)
+      failed = true
     } finally {
       loading.current = false
+      clearTimeout(retryTimer.current)
       if (rerun.current) {
         rerun.current = false
         load()
+      } else if (!failed) {
+        retryCount.current = 0
+      } else if (retryCount.current < RETRY_DELAYS_MS.length) {
+        retryTimer.current = setTimeout(load, RETRY_DELAYS_MS[retryCount.current++])
       }
     }
   }, [router])
@@ -367,6 +383,7 @@ export default function LedgerClient() {
   // Initial load.
   useEffect(() => {
     load()
+    return () => clearTimeout(retryTimer.current)
   }, [load])
 
   // Backstop for missed realtime events: refresh on return to the app.

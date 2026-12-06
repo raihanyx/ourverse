@@ -2,6 +2,7 @@
 
 import { useActionState, useEffect, useState } from 'react'
 import { updateExpense } from '@/app/actions/expenses'
+import { settleSession } from '@/lib/supabase/client'
 import { SUPPORTED_CURRENCIES, todayISO } from '@/lib/currency'
 import FieldError from '@/app/components/FieldError'
 
@@ -37,6 +38,13 @@ const inputStyle = {
   WebkitAppearance: 'none',
 }
 
+// Send the action only once the browser session is current, so the server
+// never has to refresh the same token in parallel (see settleSession).
+async function updateExpenseWhenSettled(prevState, formData) {
+  await settleSession()
+  return updateExpense(prevState, formData)
+}
+
 const labelStyle = {
   fontSize: 11,
   fontWeight: 600,
@@ -54,7 +62,7 @@ export default function EditExpenseForm({
   partnerName,
   onSuccess,
 }) {
-  const [state, formAction, isPending] = useActionState(updateExpense, null)
+  const [state, formAction, isPending] = useActionState(updateExpenseWhenSettled, null)
   const [selectedCategory, setSelectedCategory] = useState(expense.category ?? 'other')
   const [selectedCurrency, setSelectedCurrency] = useState(expense.currency ?? 'IDR')
   const [paidBy, setPaidBy] = useState(expense.paid_by_user_id === currentUserId ? 'me' : 'partner')
